@@ -1,12 +1,68 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # Runs the client the image ships.
 #
 # The client was renamed from mapdql to omnisql, and a service may be pinned to
 # an image version older than the one this definition names, so which of the
 # two exists is a question about the image rather than about the version.
-set -e
+#
+# The client takes a password on its command line or from a prompt, and nowhere
+# else. A password given in OMNISCI_SQL_PASSWORD is answered to the prompt, so
+# that it never shows in the process list. Without a terminal it is written
+# ahead of whatever is read on stdin, and the prompt is left out of what is
+# printed. With one, the client is run on a terminal of its own, and the
+# password is typed into it once the client has turned echo off to read it:
+# the client throws away whatever was typed before then, and would have shown
+# it. Everything typed after it is passed through as it is.
+set -eo pipefail
 
 client=/omnisci/bin/omnisql
-[ -x "$client" ] || client=/omnisci/bin/mapdql
+[[ -x "$client" ]] || client=/omnisci/bin/mapdql
 
-exec "$client" "$@"
+if [[ -z "${OMNISCI_SQL_PASSWORD+set}" ]]; then
+  exec "$client" "$@"
+fi
+
+password="$OMNISCI_SQL_PASSWORD"
+unset OMNISCI_SQL_PASSWORD
+
+if [[ ! -t 0 ]]; then
+  set +e
+  { printf '%s\n' "$password" && cat; } | "$client" "$@" | sed -u '1{/^Password: $/d;}'
+  statuses=("${PIPESTATUS[@]}")
+  exit "${statuses[1]}"
+fi
+
+terminal="$(mktemp)"
+saved="$(stty -g)"
+trap 'stty "$saved"; rm -f "$terminal"' EXIT
+
+# the client's terminal handles what is typed, echo and line editing included,
+# so this one hands it every key as it is pressed
+stty raw -echo
+
+# waits for the client to name its terminal, and then for it to turn echo off
+# on it, which it does to read the password
+feed() {
+  local pts=""
+  until [[ -n "$pts" ]]; do
+    sleep 0.05
+    pts="$(cat "$terminal")"
+  done
+
+  until grep -q -- " -echo " <<<"$(stty -F "$pts" -a 2>/dev/null)"; do
+    sleep 0.05
+  done
+
+  printf '%s\n' "$password"
+  exec cat
+}
+
+exec 3< <(feed)
+feeder=$!
+
+status=0
+script -qfec "tty > $(printf '%q' "$terminal"); exec $(printf '%q ' "$client" "$@")" /dev/null <&3 || status=$?
+
+# it is left waiting on a key that will never come
+kill "$feeder" 2>/dev/null || true
+exit "$status"

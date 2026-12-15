@@ -3,7 +3,9 @@
 #
 # The image starts with one administrative account whose password is the same
 # in every installation of it, so the first thing done here is to change it.
-# Everything after that authenticates with the new one.
+# Everything after that authenticates with the new one. Each password is handed
+# to the client through its environment, which answers the client's prompt with
+# it, rather than on its command line.
 set -e
 
 # the password the image ships with, which is public and the same everywhere
@@ -21,13 +23,13 @@ password="$(quote "$OMNISCI_PASSWORD")"
 database="$(quote "$OMNISCI_DATABASE")"
 
 echo "ALTER USER admin (password = '$root');" |
-  dokku-omnisci-sql -p "$DEFAULT_PASSWORD" >/dev/null
+  OMNISCI_SQL_PASSWORD="$DEFAULT_PASSWORD" dokku-omnisci-sql >/dev/null
 
 echo "CREATE USER omnisci (password = '$password', is_super = 'true');" |
-  dokku-omnisci-sql -p "$OMNISCI_ROOT_PASSWORD" >/dev/null
+  OMNISCI_SQL_PASSWORD="$OMNISCI_ROOT_PASSWORD" dokku-omnisci-sql >/dev/null
 
 echo "CREATE DATABASE IF NOT EXISTS $OMNISCI_DATABASE (owner = 'omnisci');" |
-  dokku-omnisci-sql -p "$OMNISCI_ROOT_PASSWORD" >/dev/null
+  OMNISCI_SQL_PASSWORD="$OMNISCI_ROOT_PASSWORD" dokku-omnisci-sql >/dev/null
 
 echo "ALTER USER omnisci (default_db='$database');" |
-  dokku-omnisci-sql -p "$OMNISCI_ROOT_PASSWORD" >/dev/null
+  OMNISCI_SQL_PASSWORD="$OMNISCI_ROOT_PASSWORD" dokku-omnisci-sql >/dev/null
