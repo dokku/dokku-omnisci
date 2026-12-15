@@ -3,6 +3,11 @@ services:
   omnisci:
     image: "{{ .Image }}:{{ .ImageVersion }}"
 
+    # the image's own command, run directly rather than through the shell the
+    # image wraps it in, which never passes a stop on, so the server is shut
+    # down rather than killed once docker gives up waiting for it
+    command: ["/omnisci/startomnisci", "--non-interactive", "--data", "/omnisci-storage/data", "--config", "/omnisci-storage/omnisci.conf"]
+
     volumes:
       - type: bind
         source: "{{ .HostRoot }}/data"
@@ -38,8 +43,9 @@ x-dokku:
   # and on each one made later, but is not a superuser as the service's own
   # account is. The client is chosen inline, as reset does, since a script is
   # only mounted into a container made after it was added. Names are checked
-  # before they get here, so they are written as they are, and a password is
-  # written to the client's stdin rather than passed as an argument.
+  # before they get here, so they are written as they are, and every password,
+  # the one the client logs in with included, is written to the client's
+  # stdin rather than passed as an argument.
   databases:
     create:
       exec:
@@ -55,7 +61,7 @@ x-dokku:
               [ "$user" = omnisci ] || printf 'GRANT ALL ON DATABASE %s TO %s;\n' "$1" "$user"
             done
           } |
-            "$client" --user=admin -p "$OMNISCI_ROOT_PASSWORD" -q >/dev/null
+            { printf '%s\n' "$OMNISCI_ROOT_PASSWORD" && cat; } | "$client" --user=admin -q >/dev/null
         - dokku-omnisci-create-database
         - "{{ .Args.database }}"
         - "{{ .Args.users }}"
@@ -70,7 +76,7 @@ x-dokku:
           client=/omnisci/bin/omnisql
           [ -x "$client" ] || client=/omnisci/bin/mapdql
           printf 'DROP DATABASE %s;\n' "$1" |
-            "$client" --user=admin -p "$OMNISCI_ROOT_PASSWORD" -q >/dev/null
+            { printf '%s\n' "$OMNISCI_ROOT_PASSWORD" && cat; } | "$client" --user=admin -q >/dev/null
         - dokku-omnisci-destroy-database
         - "{{ .Args.database }}"
       env:
@@ -95,7 +101,7 @@ x-dokku:
               printf 'GRANT ALL ON DATABASE %s TO %s;\n' "$database" "$1"
             done
           } |
-            "$client" --user=admin -p "$OMNISCI_ROOT_PASSWORD" -q >/dev/null
+            { printf '%s\n' "$OMNISCI_ROOT_PASSWORD" && cat; } | "$client" --user=admin -q >/dev/null
         - dokku-omnisci-create-user
         - "{{ .Args.user }}"
         - "{{ .Args.databases }}"
@@ -111,7 +117,7 @@ x-dokku:
           client=/omnisci/bin/omnisql
           [ -x "$client" ] || client=/omnisci/bin/mapdql
           printf 'DROP USER %s;\n' "$1" |
-            "$client" --user=admin -p "$OMNISCI_ROOT_PASSWORD" -q >/dev/null
+            { printf '%s\n' "$OMNISCI_ROOT_PASSWORD" && cat; } | "$client" --user=admin -q >/dev/null
         - dokku-omnisci-destroy-user
         - "{{ .Args.user }}"
       env:
@@ -129,7 +135,7 @@ x-dokku:
           [ -x "$client" ] || client=/omnisci/bin/mapdql
           password="$(printf '%s' "$NEW_PASSWORD" | sed "s/'/''/g")"
           printf "ALTER USER %s (password = '%s');\n" "$user" "$password" |
-            "$client" --user=admin -p "$OMNISCI_ROOT_PASSWORD" -q >/dev/null
+            { printf '%s\n' "$OMNISCI_ROOT_PASSWORD" && cat; } | "$client" --user=admin -q >/dev/null
         - dokku-omnisci-change-password
         - "{{ .Args.user }}"
       env:
@@ -159,7 +165,7 @@ x-dokku:
             [ -x "$client" ] || client=/omnisci/bin/mapdql
             password="$(printf '%s' "$NEW_PASSWORD" | sed "s/'/''/g")"
             printf "ALTER USER %s (password = '%s');\n" "$user" "$password" |
-              "$client" --user=admin -p "$OMNISCI_ROOT_PASSWORD" -q >/dev/null
+              { printf '%s\n' "$OMNISCI_ROOT_PASSWORD" && cat; } | "$client" --user=admin -q >/dev/null
           - dokku-omnisci-change-password
           - omnisci
         env:
@@ -188,7 +194,7 @@ x-dokku:
             [ -x "$client" ] || client=/omnisci/bin/mapdql
             password="$(printf '%s' "$NEW_PASSWORD" | sed "s/'/''/g")"
             printf "ALTER USER %s (password = '%s');\n" "$user" "$password" |
-              "$client" --user=admin -p "$OMNISCI_ROOT_PASSWORD" -q >/dev/null
+              { printf '%s\n' "$OMNISCI_ROOT_PASSWORD" && cat; } | "$client" --user=admin -q >/dev/null
           - dokku-omnisci-change-password
           - admin
         env:
@@ -209,8 +215,9 @@ x-dokku:
     # the account and database the dsn names. The client logs in as admin when
     # no user is given, whose password is the root password rather than this one
     connect:
-      exec: ["dokku-omnisci-sql", "--db={{ .Database }}", "--user={{ .Username }}", "-p", "{{ .Password }}"]
+      exec: ["dokku-omnisci-sql", "--db={{ .Database }}", "--user={{ .Username }}"]
       env:
+        OMNISCI_SQL_PASSWORD: "{{ .Password }}"
         LANG: C.UTF-8
         LC_ALL: C.UTF-8
 
@@ -232,11 +239,15 @@ x-dokku:
           database="$1"
           client=/omnisci/bin/omnisql
           [ -x "$client" ] || client=/omnisci/bin/mapdql
+          # the client asks for the password before it reads anything else,
+          # and its prompt comes first in what it prints
           sql() {
-            "$client" --db="$database" --user=omnisci -p "$OMNISCI_PASSWORD" -q
+            { printf '%s\n' "$OMNISCI_PASSWORD" && cat; } | "$client" --db="$database" --user=omnisci -q
           }
           views="$(printf '\\v\n' | sql)"
+          views="${views#Password: }"
           tables="$(printf '\\t\n' | sql)"
+          tables="${tables#Password: }"
           statements="$(
             printf '%s\n' "$views" | while IFS= read -r view; do
               [ -z "$view" ] || printf 'DROP VIEW IF EXISTS %s;\n' "$view"
